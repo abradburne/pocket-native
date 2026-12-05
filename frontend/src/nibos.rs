@@ -74,6 +74,7 @@ pub fn take(args: &mut Vec<String>) {
     if memory_mib().is_some_and(|mib| mib < 2048) {
         default("ZAKURO_NO_PRECACHE", "1");
     }
+    watch_memory();
     default("ZAKURO_DATA", &saves);
     default("ZAKURO_SHADER_MANIFEST", saves.join("shaders.txt"));
     default("POCKET_NATIVE_LOG", saves.join("log.txt"));
@@ -110,7 +111,30 @@ pub fn take(args: &mut Vec<String>) {
 
 /// The device's memory, in MiB.
 fn memory_mib() -> Option<u64> {
+    meminfo("MemTotal:")
+}
+
+/// A line of /proc/meminfo, in MiB.
+fn meminfo(name: &str) -> Option<u64> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = info.lines().find(|line| line.starts_with("MemTotal:"))?;
+    let line = info.lines().find(|line| line.starts_with(name))?;
     Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
+}
+
+/// The least memory left, in MiB, a game goes on with.
+const FLOOR_MIB: u64 = 100;
+
+/// Stops the game, saving as it does when the shelf asks, once the device has almost no
+/// memory left: the programs a game builds stay in the driver's memory, and a device out of
+/// memory doesn't end the game, it stops answering. Looked at once a second.
+fn watch_memory() {
+    let watch = || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if let Some(left) = meminfo("MemAvailable:").filter(|&mib| mib < FLOOR_MIB) {
+            log::error!("{left} MiB of memory left, under {FLOOR_MIB}: stopping the game before the device does");
+            crate::input::QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+    };
+    let _ = std::thread::Builder::new().name("memory".into()).spawn(watch);
 }
