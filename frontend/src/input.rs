@@ -310,7 +310,11 @@ pub fn read_pad(path: String, name: String, pad: Arc<Mutex<Pad>>) {
                         code
                     };
                     if value == 0 {
-                        pad.keys.remove(&code);
+                        // nibOS's Menu comes down and up at once, when it
+                        // is let go of: taken as held once, it is a tap
+                        if pad.keys.remove(&code) && code == FN {
+                            pad.let_go.insert(code);
+                        }
                     } else {
                         pad.keys.insert(code);
                     }
