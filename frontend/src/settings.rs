@@ -31,15 +31,6 @@ pub fn strong() -> bool {
     })
 }
 
-/// a handheld between the two, with Cortex-A55 cores (the RK3568 of the RG
-/// DS and DS Plus, the RK3566): not a strong device's resolution, but 60
-/// pictures a second by default, which the RG DS Plus holds at 1x where an
-/// A35's or A53's handheld is left at 30.
-pub fn middling() -> bool {
-    static MIDDLING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *MIDDLING.get_or_init(|| !strong() && std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().lines().any(|line| line.starts_with("CPU part") && line.trim_end().ends_with("0xd05")))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
     BigTop,
@@ -229,7 +220,7 @@ impl Default for Settings {
             show_building: true,
             show_saving: true,
             rotation: Rotation::Auto,
-            frame_cap: if strong() || middling() { 60 } else { 30 },
+            frame_cap: if strong() { 60 } else { 30 },
             power: Power::Performance,
             touch_speed: Speed::Normal,
             cursor: Cursor::Auto,

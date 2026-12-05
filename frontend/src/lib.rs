@@ -321,7 +321,8 @@ pub fn run(mut args: Vec<String>) {
         };
         layout::PAD_USED.store(pad_used, std::sync::atomic::Ordering::Relaxed);
         if input::QUIT.load(std::sync::atomic::Ordering::Relaxed) {
-            log::info!("asked to quit");
+            let [left_out, on_cpu] = zakuro_gpu::waited_draws();
+            log::info!("asked to quit; {left_out} draws left out while their programs built, {on_cpu} shaded on the CPU meanwhile");
             break;
         }
         // away: nothing runs, the screens only go up now and then, which is
