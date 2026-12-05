@@ -10,6 +10,9 @@ default = ["logo"]
 # the Pocket Native logo on the shader screen: off for a build that is not
 # one of whovian's releases, see LICENSE
 logo = []
+# nibOS's handhelds (the RG DS Plus): the pause menu every program there shows, nibkit's, on
+# the touch screen, Back opening it and Menu leaving the game
+nibos = ["dep:nibkit"]
 
 [dependencies]
 zakuro-common.workspace = true
@@ -21,6 +24,8 @@ libloading = "0.8"
 zakuro-gpu.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.1.6"
+# nibOS's SDK library (github.com/abradburne/nibkit, MIT; its menu's Roboto Condensed OFL 1.1)
+nibkit = { git = "https://github.com/abradburne/nibkit", tag = "v0.6.1", version = "0.6", default-features = false, features = ["nibos", "menu-raster"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "0.9.0", features = ["audio"] }

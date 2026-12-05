@@ -175,6 +175,9 @@ pub struct Settings {
     /// with a screen on each display, which of them fill their displays
     /// rather than keep their shape with bars.
     pub stretched: Stretch,
+    /// with a screen on each display, the bottom screen's pixels the size
+    /// of the top one's rather than as big as its display takes.
+    pub bottom_matched: bool,
     pub aspect: Aspect,
     /// how many times the console's resolution the GPU draws at, in
     /// quarters from 1 to 3.5, from the next start.
@@ -221,6 +224,7 @@ impl Default for Settings {
             swapped: false,
             smooth: true,
             stretched: Stretch::Off,
+            bottom_matched: false,
             aspect: Aspect::Original,
             resolution: if strong() { 2.0 } else { 1.0 },
             interpolate_to: 0,

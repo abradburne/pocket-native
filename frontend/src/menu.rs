@@ -28,6 +28,7 @@ enum Field {
     Resolution,
     Smooth,
     Stretch,
+    BottomSize,
     Interpolate,
     ShowFps,
     ShowClock,
@@ -175,6 +176,7 @@ fn useful(field: Field) -> bool {
     match field {
         Field::TouchControls | Field::EditControls => crate::input::shared().is_some(),
         Field::Stretch => zakuro_gpu::second_window() || zakuro_gpu::stacked(),
+        Field::BottomSize => zakuro_gpu::stacked(),
         Field::Rotation => crate::input::shared().is_none(),
         Field::Power => std::env::var_os("POCKET_NATIVE_POWER").is_some(),
         _ => true,
@@ -186,7 +188,7 @@ fn sections(page: Page, profile: &Profile) -> Vec<(&'static str, Vec<Field>)> {
     let only = |fields: Vec<Field>| fields.into_iter().filter(|&field| useful(field)).collect();
     match page {
         Page::Main => vec![
-            ("Display", only(vec![Field::Layout, Field::Aspect, Field::Resolution, Field::Smooth, Field::Stretch, Field::Interpolate, Field::ShowFps, Field::ShowClock, Field::ShowBuilding, Field::ShowSaving, Field::Rotation])),
+            ("Display", only(vec![Field::Layout, Field::Aspect, Field::Resolution, Field::Smooth, Field::Stretch, Field::BottomSize, Field::Interpolate, Field::ShowFps, Field::ShowClock, Field::ShowBuilding, Field::ShowSaving, Field::Rotation])),
             ("Performance", only(vec![Field::FrameCap, Field::Power])),
             ("This game", (0..profile.options.len()).map(Field::Option).collect()),
             ("Controls", only(vec![Field::TouchSpeed, Field::Cursor, Field::Buttons, Field::LeftStick, Field::Dpad, Field::RightStick, Field::ReverseTiltX, Field::ReverseTiltY, Field::TouchControls, Field::EditControls, Field::Mapping])),
@@ -245,6 +247,7 @@ fn label(field: Field, settings: &Settings, game: &GameSettings, profile: &Profi
             }
             .into(),
         ),
+        Field::BottomSize => ("Bottom screen size", if settings.bottom_matched { "Same as top" } else { "Full" }.into()),
         Field::Interpolate => ("Frame interpolation", if settings.interpolate_to == 0 { "Off".into() } else { format!("Up to {} fps", settings.interpolate_to) }),
         Field::ShowFps => ("Show fps", if settings.show_fps { "On" } else { "Off" }.into()),
         Field::ShowClock => ("Clock and battery", if settings.show_clock { "On" } else { "Off" }.into()),
@@ -336,6 +339,7 @@ fn change(field: Field, by: isize, settings: &mut Settings, game: &mut GameSetti
             let at = Stretch::ALL.iter().position(|&stretch| stretch == settings.stretched).unwrap_or(0) as isize;
             settings.stretched = Stretch::ALL[(at + by).rem_euclid(Stretch::ALL.len() as isize) as usize];
         }
+        Field::BottomSize => settings.bottom_matched = !settings.bottom_matched,
         Field::Interpolate => settings.interpolate_to = step(&[0, 30, 60], settings.interpolate_to, by),
         Field::ShowFps => settings.show_fps = !settings.show_fps,
         Field::ShowClock => settings.show_clock = !settings.show_clock,
@@ -394,6 +398,7 @@ fn help(field: Field, profile: &Profile) -> &str {
         Field::Resolution => "How sharp the 3D is drawn, times the 3DS's own. Higher takes more GPU. Restart the game for it.",
         Field::Smooth => "Smooths the picture as it is scaled up. Off is sharper, with uneven pixels.",
         Field::Stretch => "With a screen on each display, the screens stretched over theirs: no bars, but out of shape.",
+        Field::BottomSize => "With a screen on each display: Full fills the bottom display, Same as top draws its pixels the size of the top screen's.",
         Field::Interpolate => "Fills in pictures halfway between a game's, up to 30 or 60 a second.",
         Field::ShowFps => "Displays fps and temps.",
         Field::ShowClock => "The battery and a 12-hour clock, in the bottom left corner.",
@@ -413,9 +418,11 @@ fn help(field: Field, profile: &Profile) -> &str {
         Field::ReverseTiltY => "Holding L2, the right stick tilts the console. On tilts it the other way up and down.",
         Field::TouchControls => "Buttons and a circle pad on the touch screen. They hide while a gamepad is used.",
         Field::EditControls => "Move and size the touch controls, for the way the screen is held now. Done or FN to finish.",
+        Field::Resume if crate::nibos::active() => "Back to the game. B or the Back key does the same.",
         Field::Resume => "Back to the game. B or FN does the same.",
         Field::Advanced => "This game's switches for speed and for games that do not run right.",
         Field::Reset => "Starts the game again from the beginning.",
+        Field::Quit if crate::nibos::active() => "Back to DSlot. The game keeps what it saved itself: there is no resume point.",
         Field::Quit => if cfg!(target_os = "android") { "Back to the game list." } else { "Back to EmulationStation." },
         Field::Toggle(index) => TOGGLES[index].3,
         Field::FrameSkip => "The most pictures left out in a row while the game is behind. Off is smoother and slower.",
@@ -789,6 +796,47 @@ fn clock() -> String {
         tm
     };
     format!("{}:{:02} {}", (tm.tm_hour + 11) % 12 + 1, tm.tm_min, if tm.tm_hour < 12 { "AM" } else { "PM" })
+}
+
+/// the menu as nibOS's other emulators show theirs, on the touch screen.
+#[cfg(feature = "nibos")]
+#[path = "nibmenu.rs"]
+pub mod nib;
+
+/// a build without nibOS's kit has no such menu.
+#[cfg(not(feature = "nibos"))]
+pub mod nib {
+    use super::*;
+
+    pub struct Pause {
+        pub open: bool,
+    }
+
+    impl Pause {
+        pub fn new() -> Option<Pause> {
+            None
+        }
+
+        pub fn act(&mut self, _: bool, _: bool, _: &HashSet<u16>, _: &[(i32, f32, f32)], _: &mut Settings, _: &mut GameSettings, _: &Profile) -> Action {
+            Action::None
+        }
+
+        pub fn draw(&mut self, _: &Settings, _: &GameSettings, _: &Profile, _: &str) -> zakuro_gpu::Overlay {
+            zakuro_gpu::Overlay::default()
+        }
+
+        pub fn closed(&mut self) -> zakuro_gpu::Overlay {
+            zakuro_gpu::Overlay::default()
+        }
+
+        pub fn leaving(&mut self, _: &str) -> zakuro_gpu::Overlay {
+            zakuro_gpu::Overlay::default()
+        }
+
+        pub fn left(&mut self) -> zakuro_gpu::Overlay {
+            zakuro_gpu::Overlay::default()
+        }
+    }
 }
 
 #[cfg(test)]

@@ -4,9 +4,11 @@ into pocket-native for the handheld, or into the package for the target given
 as the Android app, and of the fonts, into one file to ship beside it.
 
 Reads `cargo metadata` from the repository and each crate's license files
-from where cargo unpacked it.
+from where cargo unpacked it. THIRD_PARTY_FEATURES=pocket-native/nibos counts
+the crates a feature links too.
 """
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -38,8 +40,9 @@ Nintendo's update servers, opened with the player's own keys.
 def main():
     out = pathlib.Path(sys.argv[1])
     name, target = sys.argv[2:4] if len(sys.argv) > 3 else ("pocket-native", TARGET)
+    features = os.environ.get("THIRD_PARTY_FEATURES")
     metadata = json.loads(subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target],
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target] + (["--features", features] if features else []),
         check=True, stdout=subprocess.PIPE).stdout.decode("utf-8"))
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
@@ -60,6 +63,10 @@ def main():
         package = packages[id]
         folder = pathlib.Path(package["manifest_path"]).parent
         files = sorted(path for path in folder.iterdir() if path.is_file() and path.name.lower().startswith(LICENSE_NAMES))
+        # fonts a crate embeds, with what it says of them: nibkit's menu face
+        fonts = folder / "assets" / "OFL.txt"
+        if fonts.is_file():
+            files += [path for path in (folder / "assets" / "README", fonts) if path.is_file()]
         texts = "\n\n".join(path.read_text(encoding="utf-8", errors="replace").strip() for path in files)
         heading = f"== {package['name']} {package['version']} ({package.get('license') or 'see below'}) =="
         source = package.get("repository") or ""

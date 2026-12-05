@@ -72,6 +72,15 @@ fn apply_options(system: &mut System, game: &GameSettings, profile: &Profile, ba
     system.set_skip_right_eye(advanced.skip_right_eye);
 }
 
+/// the English short title in a game's icon file, an SMDH: 64 UTF-16 units
+/// 0x208 in, its lines put on one.
+fn icon_name(icon: &[u8]) -> Option<String> {
+    let text = icon.get(0x208..0x288).filter(|_| icon.starts_with(b"SMDH"))?;
+    let units: Vec<u16> = text.chunks_exact(2).map(|unit| u16::from_le_bytes([unit[0], unit[1]])).take_while(|&unit| unit != 0).collect();
+    let name = String::from_utf16_lossy(&units).split_whitespace().collect::<Vec<_>>().join(" ");
+    (!name.is_empty()).then_some(name)
+}
+
 /// a .3ds/.cci image's title id from its header, 0 for anything else.
 fn title_id_of(path: &str) -> u64 {
     let mut header = [0u8; 0x110];
@@ -199,7 +208,9 @@ pub fn run(mut args: Vec<String>) {
     }
 
     let title_id = system.title.as_ref().map_or(0, |title| title.program_id());
-    let title = if profile.name.is_empty() { format!("{title_id:016X}") } else { profile.name.clone() };
+    // a game with no profile goes by the name its own icon gives it
+    let named = system.title.as_ref().and_then(|title| title.exefs_file("icon")).and_then(icon_name);
+    let title = if profile.name.is_empty() { named.unwrap_or_else(|| format!("{title_id:016X}")) } else { profile.name.clone() };
     log::info!("Pocket Native {}, {title}, {} options", env!("CARGO_PKG_VERSION"), profile.options.len());
     let base_drops = std::env::var("ZAKURO_DROP_DRAWS").unwrap_or_default();
     apply_options(&mut system, &game, &profile, &base_drops);
@@ -232,6 +243,11 @@ pub fn run(mut args: Vec<String>) {
 
     let font = Font::load();
     let mut menu = Menu::default();
+    // nibOS's pause menu in the stock one's place, where its launcher started
+    // the game, and since when the game is being left with its saves still
+    // on their way to the card
+    let mut pause = menu::nib::Pause::new();
+    let mut leaving: Option<Instant> = None;
     let mut overlay: Option<Arc<Overlay>> = None;
     let mut controls = touch::Controls::load();
     // whether the menu went up, and with which of the touch controls' overlays
@@ -311,7 +327,7 @@ pub fn run(mut args: Vec<String>) {
     let hint = if probe.is_none() { hint::Hint::new(frame) } else { None };
     loop {
         let began = Instant::now();
-        let (mut keys, mut axes, fingers, second_touch, pad_used, osh_pb, motion) = {
+        let (mut keys, mut axes, mut fingers, second_touch, pad_used, osh_pb, motion) = {
             let mut pad = pad.lock().unwrap();
             let keys: HashSet<u16> = pad.keys.union(&pad.let_go).copied().collect();
             let fingers: Vec<(i32, f32, f32)> = pad.fingers.iter().chain(&pad.lifted).copied().collect();
@@ -320,10 +336,31 @@ pub fn run(mut args: Vec<String>) {
             (keys, pad.axes, fingers, pad.second_touch, pad.pad_used, pad.osh_pb, pad.motion)
         };
         layout::PAD_USED.store(pad_used, std::sync::atomic::Ordering::Relaxed);
-        if input::QUIT.load(std::sync::atomic::Ordering::Relaxed) {
-            let [left_out, on_cpu] = zakuro_gpu::waited_draws();
-            log::info!("asked to quit; {left_out} draws left out while their programs built, {on_cpu} shaded on the CPU meanwhile");
-            break;
+        let back = nibos::back_pressed();
+        if input::QUIT.load(std::sync::atomic::Ordering::Relaxed) || leaving.is_some() {
+            // on nibOS a game that is writing its saves runs on until they
+            // are written, well inside the time its launcher waits, with
+            // nothing pressed and the top screen saying so
+            let saving = zakuro_core::services::host_archive::saving();
+            let asked = leaving.is_none();
+            let since = *leaving.get_or_insert_with(Instant::now);
+            match pause.as_mut().filter(|_| saving && since.elapsed() < LEAVE_WAIT) {
+                Some(pause) => {
+                    if asked {
+                        system.present_panel(layout::shown(&settings), None, vec![Arc::new(pause.leaving(&title))], settings.smooth, false);
+                        (overlay, status) = (Some(Arc::new(pause.left())), None);
+                        log::info!("asked to quit while the game saves: waiting for it");
+                    }
+                    keys.clear();
+                    axes = Default::default();
+                    fingers.clear();
+                }
+                None => {
+                    let [left_out, on_cpu] = zakuro_gpu::waited_draws();
+                    log::info!("asked to quit; {left_out} draws left out while their programs built, {on_cpu} shaded on the CPU meanwhile");
+                    break;
+                }
+            }
         }
         // away: nothing runs, the screens only go up now and then, which is
         // when the renderer lets go of a window that went
@@ -379,12 +416,21 @@ pub fn run(mut args: Vec<String>) {
         if keys.contains(&FN) && keys.iter().any(|key| *key != FN && !held.contains(key)) {
             fn_alone = false;
         }
-        let tapped = fn_alone && held.contains(&FN) && !keys.contains(&FN);
-        fn_alone &= !tapped;
+        let fn_tapped = fn_alone && held.contains(&FN) && !keys.contains(&FN) && leaving.is_none();
+        fn_alone &= !fn_tapped;
         // L3 and R2 together do the same, for handhelds with no FN
-        let tapped = tapped || [L3, R2].iter().all(|key| keys.contains(key)) && ![L3, R2].iter().all(|key| held.contains(key));
+        let combo = [L3, R2].iter().all(|key| keys.contains(key)) && ![L3, R2].iter().all(|key| held.contains(key));
+        let tapped = fn_tapped || combo;
+        // on nibOS the Back key, or that combination, opens and closes the
+        // menu, and a tap of Menu (FN here) leaves the game
+        let back = pause.is_some() && leaving.is_none() && (back || combo);
+        let home = pause.is_some() && fn_tapped;
 
         if let Some(open) = typing.as_mut() {
+            // Menu leaves the game from its keyboard too
+            if home {
+                input::QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             // a finger in the keyboard's pixels, over the bottom screen
             let areas = layout::typing(&settings);
             let finger = match (second_touch, areas[1]) {
@@ -429,8 +475,11 @@ pub fn run(mut args: Vec<String>) {
             }
         }
 
-        if menu.open || tapped {
-            let action = if !menu.open {
+        let paused = pause.as_ref().is_some_and(|pause| pause.open);
+        if menu.open || paused || home || back || tapped && pause.is_none() {
+            let action = if let Some(pause) = pause.as_mut() {
+                pause.act(home, back, &keys, &fingers, &mut settings, &mut game, &profile)
+            } else if !menu.open {
                 menu.show();
                 Action::Redraw
             } else if tapped {
@@ -455,6 +504,9 @@ pub fn run(mut args: Vec<String>) {
                     (game.layout, game.swapped, game.frame_cap) = (Some(settings.layout), Some(settings.swapped), Some(settings.frame_cap));
                     settings::save(&game_path, &game);
                     (overlay, status, next) = (None, None, Instant::now());
+                    if let Some(pause) = pause.as_mut() {
+                        system.present_panel(layout::shown(&settings), None, vec![Arc::new(pause.closed())], settings.smooth, false);
+                    }
                 }
                 Action::Reset => {
                     exit_code = RESET;
@@ -478,15 +530,26 @@ pub fn run(mut args: Vec<String>) {
                     (typing, typing_drawn, naming) = (Some(keyboard::Keyboard::new(request, &keys, !fingers.is_empty())), false, true);
                     continue;
                 }
+                // nibOS's menu leaves by the way its launcher's signal does
+                Action::Quit if pause.is_some() => {
+                    input::QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+                    (overlay, status) = (None, None);
+                    continue;
+                }
                 Action::Quit => break,
             }
-            if menu.open {
+            if menu.open || pause.as_ref().is_some_and(|pause| pause.open) {
                 let drawn_controls = controls_overlay.as_ref().map(|overlay| Arc::as_ptr(overlay) as usize);
                 if !menu_drawn || drawn_controls != menu_controls {
                     if !menu_drawn {
-                        let mut canvas = Canvas::new(&font, PANEL);
-                        menu.draw(&mut canvas, &settings, &game, &profile, &title);
-                        overlay = Some(Arc::new(canvas.finish()));
+                        overlay = Some(Arc::new(match pause.as_mut() {
+                            Some(pause) => pause.draw(&settings, &game, &profile, &title),
+                            None => {
+                                let mut canvas = Canvas::new(&font, PANEL);
+                                menu.draw(&mut canvas, &settings, &game, &profile, &title);
+                                canvas.finish()
+                            }
+                        }));
                     }
                     system.present_panel(layout::shown(&settings), None, overlays(&overlay, &controls_overlay), settings.smooth, false);
                     (menu_drawn, menu_controls) = (true, drawn_controls);
@@ -683,7 +746,7 @@ pub fn run(mut args: Vec<String>) {
             }
             let said = note.filter(|(_, at)| at.elapsed() < Duration::from_secs(2)).map(|(said, _)| said);
             let saving = zakuro_core::services::host_archive::saving();
-            if second || said != status.as_ref().and_then(|status: &Status| status.note) || saving != status.as_ref().is_some_and(|status| status.saving) {
+            if leaving.is_none() && (second || said != status.as_ref().and_then(|status: &Status| status.note) || saving != status.as_ref().is_some_and(|status| status.saving)) {
                 let building = zakuro_gpu::compiling();
                 building_since = if building > 0 { building_since.or(Some(Instant::now())) } else { None };
                 let building = building_since.filter(|since| since.elapsed() >= Duration::from_secs(1)).map(|_| (building, zakuro_gpu::compiling_stand_ins()));
@@ -797,6 +860,10 @@ fn prepare_shaders(system: &mut System, font: &Font, settings: &Settings, pad: &
         };
         let pressed = [B, START].into_iter().find(|key| keys.contains(key) && !held.contains(key));
         let tapped = touching && !touched;
+        // nibOS's Menu leaves the game from here too
+        if nibos::active() && keys.contains(&FN) && !held.contains(&FN) {
+            input::QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         (held, touched) = (keys, touching);
         // asked to stop, by the launcher's SIGTERM: the game's own loop ends it
         if input::QUIT.load(std::sync::atomic::Ordering::Relaxed) {
@@ -827,6 +894,10 @@ fn prepare_shaders(system: &mut System, font: &Font, settings: &Settings, pad: &
     }
     log::info!("prepared {} shaders in {:.1} s", zakuro_gpu::preparing().0, started.elapsed().as_secs_f64());
 }
+
+/// how long a game asked to quit on nibOS runs on at most while it writes
+/// its saves: its launcher waits ten seconds before it ends it.
+const LEAVE_WAIT: Duration = Duration::from_secs(6);
 
 fn overlays(overlay: &Option<Arc<Overlay>>, controls: &Option<Arc<Overlay>>) -> Vec<Arc<Overlay>> {
     overlay.iter().chain(controls).cloned().collect()

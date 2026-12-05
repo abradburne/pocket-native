@@ -88,7 +88,16 @@ fn stacked(settings: &crate::settings::Settings, (width, height): (u32, u32)) ->
     // the 3DS's top screen, then its bottom one
     let top_above = !settings.swapped;
     let top = [TOP[1] * aspect.ratio(), TOP[1]];
-    [place(top, top_above, stretch(settings).stretches(true)), place(BOTTOM, !top_above, stretch(settings).stretches(false))]
+    let mut placed = [place(top, top_above, stretch(settings).stretches(true)), place(BOTTOM, !top_above, stretch(settings).stretches(false))];
+    // the bottom screen's pixels as big as the top one's, in the middle of
+    // its display
+    if let ([Some(above), Some(below)], true) = (&mut placed, settings.bottom_matched && aspect != Aspect::Stretch && !stretch(settings).stretches(false)) {
+        let scale = (above[3] as f32 / TOP[1]).min(below[3] as f32 / BOTTOM[1]);
+        let (a, b) = ((BOTTOM[0] * scale).round() as i32, (BOTTOM[1] * scale).round() as i32);
+        let y = if top_above { half } else { 0 };
+        *below = [(width - a) / 2, y + (half - b) / 2, a, b];
+    }
+    placed
 }
 
 pub fn areas(layout: Layout, swapped: bool, aspect: Aspect, (width, height): (u32, u32)) -> [Option<[i32; 4]>; 2] {
