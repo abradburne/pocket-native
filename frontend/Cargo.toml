@@ -5,6 +5,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["logo"]
+# the Pocket Native logo on the shader screen: off for a build that is not
+# one of whovian's releases, see LICENSE
+logo = []
+
 [dependencies]
 zakuro-common.workspace = true
 zakuro-core.workspace = true

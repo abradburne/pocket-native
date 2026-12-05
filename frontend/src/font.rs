@@ -7,7 +7,13 @@ use std::sync::Arc;
 use zakuro_gpu::{Overlay, OverlayMesh, OverlayTexture, OverlayVertex};
 
 const FONT: &[u8] = include_bytes!("../../assets/fonts/menu.font");
+/// Pocket Native's logo, which the licence keeps to whovian's own releases
+/// and the forks he approves: a build without the `logo` feature, as a
+/// distribution's package is, has an empty picture in its place.
+#[cfg(feature = "logo")]
 const LOGO: &[u8] = include_bytes!("../../assets/logo/mono.alpha");
+#[cfg(not(feature = "logo"))]
+const LOGO: &[u8] = &[1, 0, 1, 0, 0];
 /// the overlay's textures: one white texel for the boxes, the atlas, and a
 /// white disc for round buttons.
 const WHITE: u64 = 1;
