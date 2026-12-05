@@ -151,7 +151,15 @@ pub fn devices() -> String {
 /// Anbernic's H700 handhelds, which number their buttons another way and
 /// give the d-pad as a hat.
 fn h700_pad(name: &str) -> bool {
-    name == "Deeplay-keys" || name == "ANBERNIC-keys" || (name.starts_with("Anbernic RG") && !name.contains("ARC"))
+    name == "Deeplay-keys" || name == "ANBERNIC-keys" || (name.starts_with("Anbernic RG") && !name.contains("ARC") && !nibos_pad(name))
+}
+
+/// the one gamepad nibOS's nibos-input makes of a board's controls, named
+/// after the board ("Anbernic RG DS+ Gamepad"): the usual gamepad codes,
+/// Menu as BTN_MODE, the d-pad as a hat, and sticks of 32767 either way on
+/// ABS_X and ABS_Y, ABS_RX and ABS_RY.
+fn nibos_pad(name: &str) -> bool {
+    name.ends_with(" Gamepad") && std::path::Path::new("/usr/lib/nibos/board.conf").exists()
 }
 
 /// the RK3562 handhelds' own pad (the RG52 Mini, the RG43H Pro), from a
@@ -195,6 +203,7 @@ pub fn read_pad(path: String, name: String, pad: Arc<Mutex<Pad>>) {
     // sticks on the usual axes
     let rk3562 = rk3562_pad(&name);
     let miyoo = miyoo_pad(&name);
+    let nibos = nibos_pad(&name);
     RADIAL.store(miyoo, std::sync::atomic::Ordering::Relaxed);
     // any other pad numbering select and start the usual way, as ROCKNIX's
     // drivers do, its R36S's r36s_Gamepad among them
@@ -216,6 +225,8 @@ pub fn read_pad(path: String, name: String, pad: Arc<Mutex<Pad>>) {
             ", numbered as on muOS"
         } else if miyoo {
             ", numbered as on the Miyoo Flip and TrimUI's handhelds"
+        } else if nibos {
+            ", nibOS's gamepad"
         } else if usual {
             ", numbered the usual way"
         } else {
@@ -228,7 +239,7 @@ pub fn read_pad(path: String, name: String, pad: Arc<Mutex<Pad>>) {
         Some([None, None, Some(0), Some(1), Some(3), Some(4)])
     } else if rk3566 {
         Some([Some(0), Some(1), Some(3), None, None, Some(4)])
-    } else if rk3562 || muos || miyoo {
+    } else if rk3562 || muos || miyoo || nibos {
         // left stick on ABS_X and ABS_Y, right on ABS_RX and ABS_RY, the
         // triggers on ABS_Z and ABS_RZ, which are buttons here
         Some([Some(0), Some(1), None, Some(3), Some(4), None])

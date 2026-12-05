@@ -1,0 +1,102 @@
+//! started by a launcher that keeps a game's saves in a folder of its own,
+//! nibOS's DSlot: pocket-native --saves <dir> <game folder>/game.3ds
+//!
+//! what scripts/device/run.sh sets up around the engine on the other
+//! systems is done here, in the process the launcher started, so that it
+//! has one process to wait for and to stop: the game's folder is where its
+//! ROM is, with title.so, vertex/ and sysdata/ as the kit leaves them, and
+//! everything the game writes (saves, settings, shader lists, log.txt) goes
+//! into the saves folder. SIGTERM ends the game as the menu's Quit does,
+//! and the menu's Reset starts this program again in place.
+
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// the command line this process was started with, for Reset.
+static COMMAND: OnceLock<Vec<CString>> = OnceLock::new();
+
+/// where nibOS's package keeps the titles' profiles.
+const TITLES: &str = "/usr/share/pocket-native/titles";
+
+fn default(name: &str, value: impl AsRef<std::ffi::OsStr>) {
+    if std::env::var_os(name).is_none() {
+        std::env::set_var(name, value);
+    }
+}
+
+extern "C" fn on_quit(_signal: libc::c_int) {
+    crate::input::QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn before_exit(code: i32) {
+    if code != crate::RESET {
+        return;
+    }
+    let (Some(command), Ok(program)) = (COMMAND.get(), std::env::current_exe()) else { return };
+    let Ok(program) = CString::new(program.into_os_string().into_encoded_bytes()) else { return };
+    let mut words: Vec<*const libc::c_char> = command.iter().map(|word| word.as_ptr()).collect();
+    words.push(std::ptr::null());
+    // SAFETY: the words are NUL-terminated and the list ends with a null;
+    // execv only returns when it failed, and the process then exits with 3
+    unsafe {
+        libc::execv(program.as_ptr(), words.as_ptr());
+    }
+}
+
+/// takes `--saves <dir>` out of the arguments when it is there and sets the
+/// engine up for the game in the ROM's folder. Called before anything else
+/// runs, while this is the only thread.
+pub fn take(args: &mut Vec<String>) {
+    let Some(at) = args.iter().position(|arg| arg == "--saves") else { return };
+    if at + 1 >= args.len() {
+        eprintln!("--saves needs a folder");
+        std::process::exit(2);
+    }
+    let _ = COMMAND.set(std::env::args().filter_map(|word| CString::new(word).ok()).collect());
+    let saves = PathBuf::from(args.remove(at + 1));
+    args.remove(at);
+    let Some(rom) = args.first().and_then(|rom| std::fs::canonicalize(rom).ok()) else {
+        eprintln!("usage: pocket-native --saves <dir> <rom>");
+        std::process::exit(2);
+    };
+    let game = rom.parent().map(Path::to_path_buf).unwrap_or_default();
+    args[0] = rom.to_string_lossy().into_owned();
+    let _ = std::fs::create_dir_all(&saves);
+    let saves = std::fs::canonicalize(&saves).unwrap_or(saves);
+
+    default("ZAKURO_KMS", "1");
+    default("ZAKURO_FAST", "1");
+    default("ZAKURO_DATA", &saves);
+    default("ZAKURO_SHADER_MANIFEST", saves.join("shaders.txt"));
+    default("POCKET_NATIVE_LOG", saves.join("log.txt"));
+    let library = game.join("title.so");
+    if library.exists() {
+        default("ZAKURO_RECOMPILED", library);
+    }
+    let vertex = game.join("vertex/vertex.txt");
+    if vertex.exists() {
+        default("ZAKURO_VERTEX_LIST", vertex);
+    }
+    if Path::new(TITLES).is_dir() {
+        default("POCKET_NATIVE_TITLES", TITLES);
+    }
+    // draws to leave out besides the game's options
+    if let Ok(drops) = std::fs::read_to_string(saves.join("drops.txt")) {
+        default("ZAKURO_DROP_DRAWS", drops.trim());
+    }
+    // sysdata/ is read from where the game is
+    let _ = std::env::set_current_dir(&game);
+
+    // SAFETY: the handler only stores into an atomic
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_quit as *const () as usize;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
+    }
+    let _ = crate::BEFORE_EXIT.set(before_exit);
+}

@@ -23,6 +23,8 @@ pub mod input;
 mod keyboard;
 mod layout;
 mod menu;
+#[cfg(all(target_os = "linux", not(target_os = "android")))]
+mod nibos;
 mod probe;
 mod profile;
 mod profiler;
@@ -97,6 +99,8 @@ fn apply_power(power: Power) {
 /// runs the frontend with the program's arguments, the ROM first, or
 /// --probe, the ROM and frames. Ends the process when the game is done.
 pub fn run(mut args: Vec<String>) {
+    #[cfg(all(target_os = "linux", not(target_os = "android")))]
+    nibos::take(&mut args);
     let probing = args.first().is_some_and(|arg| arg == "--probe");
     if probing {
         args.remove(0);
@@ -793,6 +797,11 @@ fn prepare_shaders(system: &mut System, font: &Font, settings: &Settings, pad: &
         let pressed = [B, START].into_iter().find(|key| keys.contains(key) && !held.contains(key));
         let tapped = touching && !touched;
         (held, touched) = (keys, touching);
+        // asked to stop, by the launcher's SIGTERM: the game's own loop ends it
+        if input::QUIT.load(std::sync::atomic::Ordering::Relaxed) {
+            zakuro_gpu::skip_preparing();
+            return;
+        }
         if pressed.is_some() || tapped {
             zakuro_gpu::skip_preparing();
             let by = pressed.map_or("a tap".to_owned(), |key| format!("key {key}"));
