@@ -177,6 +177,12 @@ impl Gles {
     /// one of the vertex list's shaders, file:entry, and a setup as the
     /// manifest keeps them. what it missed is built as the game needs it.
     pub(super) fn preload_precache(&mut self) {
+        // a device with little memory leaves the list alone: each program it
+        // builds takes about 2 MiB the driver keeps until the game ends, and a
+        // list of 1735 filled an RG DS Plus's 1 GiB a third of the way in
+        if crate::switch("ZAKURO_NO_PRECACHE", "the kit's precache list left alone, its shaders built as the game needs them") {
+            return;
+        }
         let prewarm = std::env::var_os("ZAKURO_SHADER_MANIFEST").is_some();
         let Some(list) = std::env::var_os("ZAKURO_VERTEX_LIST").map(std::path::PathBuf::from).filter(|_| prewarm && !self.generic) else { return };
         let dir = list.parent().map(std::path::Path::to_path_buf).unwrap_or_default();

@@ -67,6 +67,13 @@ pub fn take(args: &mut Vec<String>) {
 
     default("ZAKURO_KMS", "1");
     default("ZAKURO_FAST", "1");
+    // The kit's list of every shader the game may ask for is not built before it starts
+    // where memory is short: the programs built from it stay in the driver's memory, about
+    // 2 MiB each, and Kirby: Triple Deluxe's 1735 filled the RG DS Plus's 1 GiB a third of
+    // the way in, which froze it. The game builds what it shows, as it shows it.
+    if memory_mib().is_some_and(|mib| mib < 2048) {
+        default("ZAKURO_NO_PRECACHE", "1");
+    }
     default("ZAKURO_DATA", &saves);
     default("ZAKURO_SHADER_MANIFEST", saves.join("shaders.txt"));
     default("POCKET_NATIVE_LOG", saves.join("log.txt"));
@@ -99,4 +106,11 @@ pub fn take(args: &mut Vec<String>) {
         }
     }
     let _ = crate::BEFORE_EXIT.set(before_exit);
+}
+
+/// The device's memory, in MiB.
+fn memory_mib() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find(|line| line.starts_with("MemTotal:"))?;
+    Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
 }
