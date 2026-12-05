@@ -220,15 +220,8 @@ pub(super) fn compilers() -> usize {
         // a thread for every two cores past the two the game and drawing keep
         // busy
         let spare = std::thread::available_parallelism().map_or(1, |cores| cores.get()).saturating_sub(2) / 2;
-        // Mesa's Panfrost names itself after the Mali: it links on the thread
-        // that asks, so its threads are all the engine starts, and takes them
-        // at once. The RG DS Plus's G52 under it built 130 of a first run's
-        // programs in 45 s with one thread, 240 with two, 320 with three and
-        // 350 with four, its four cores then all busy.
-        let panfrost = renderer.contains("Panfrost");
         let default = match () {
             _ if cfg!(target_os = "android") => spare.clamp(3, 4),
-            _ if panfrost => std::thread::available_parallelism().map_or(1, |cores| cores.get()).saturating_sub(1).clamp(1, 3),
             _ if bifrost => 1,
             _ => spare.clamp(1, 4),
         };
