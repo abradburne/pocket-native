@@ -21,6 +21,8 @@ use crate::settings::{GameSettings, Settings};
 
 const TABS: [&str; 5] = ["Game", "Display", "Controls", "Advanced", "System"];
 const CONTROLS: usize = 2;
+/// what the top screen says while Quit waits for its second press.
+const NO_RESUME: &str = "Nintendo 3DS games can't be resumed. Make sure your game is saved, then press Menu again to quit.";
 /// the two panels' pictures among the overlay's textures.
 const TOP_ID: u64 = 0x6e69_6201;
 const BOTTOM_ID: u64 = 0x6e69_6202;
@@ -388,7 +390,14 @@ impl Pause {
         below.draw(fonts, &layout::menu_measured(&menu, &status(), width), |_| None);
         let mut above = Canvas::new(1.0);
         above.draw(fonts, &top::paused_measured("Paused", title, width), |_| None);
-        if let Some(&Does::Field(field)) = does.get(menu.row) {
+        if self.confirm == Some(Field::Quit) {
+            // asked to leave: said plainly, where the other systems' games
+            // would save a place to come back to
+            let (lines, size) = top::fit(NO_RESUME, &[32.0], false, nibkit::menu::W - 200.0, 3, &width);
+            for (line, text) in lines.iter().enumerate() {
+                above.text(fonts, text, (size, false), (nibkit::menu::W / 2.0, 530.0 + line as f32 * 44.0), 0.5, colour::WHITE);
+            }
+        } else if let Some(&Does::Field(field)) = does.get(menu.row) {
             let (lines, size) = top::fit(help(field, profile), &[26.0], false, nibkit::menu::W - 240.0, 3, &width);
             for (line, text) in lines.iter().enumerate() {
                 above.text(fonts, text, (size, false), (nibkit::menu::W / 2.0, 540.0 + line as f32 * 36.0), 0.5, colour::DIM);
