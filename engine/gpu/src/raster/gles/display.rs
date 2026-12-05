@@ -282,9 +282,17 @@ pub(super) static PANEL_PERIOD: std::sync::atomic::AtomicU64 = std::sync::atomic
 /// panel is portrait under a mainline kernel, as ROCKNIX's are. -1 unknown.
 pub(super) static PANEL_ORIENTATION: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 pub(super) static PANEL_SLACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// how much earlier than halfway between two refreshes the panel wants its
+/// pictures, in microseconds: a flip waits for the GPU to finish the picture
+/// it shows, and where that takes most of a refresh (Panfrost's Mali-G52
+/// under two 1024x768 panels took 10 ms) a picture handed over halfway
+/// misses the refresh it was meant for. Grown by each one that does.
+pub(super) static PANEL_MARGIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// the panel's refresh period, and how long before its refresh the last
-/// picture was handed over, when one was since the last call.
+/// picture was handed over, when one was since the last call, less the
+/// margin the panel wants over halfway: handed over halfway between two
+/// refreshes by this, a picture is as early as the panel needs it.
 pub fn panel_timing() -> Option<(std::time::Duration, Option<std::time::Duration>)> {
     let period = PANEL_PERIOD.load(std::sync::atomic::Ordering::Relaxed);
     let slack = PANEL_SLACK.swap(0, std::sync::atomic::Ordering::Relaxed);
@@ -346,6 +354,14 @@ pub(super) struct Kms {
     pub(super) held: [u32; 4],
     pub(super) held_since: std::time::Instant,
     pub(super) last_flip: u32,
+    /// when that flip was, in microseconds of the monotonic clock.
+    pub(super) last_time: u64,
+    /// pictures that missed the refresh after they were handed over, since
+    /// the log last said.
+    pub(super) missed: u32,
+    /// whether the flip still queued waited for the one before it to
+    /// happen before it could be asked for.
+    pub(super) waited: bool,
     /// when the flip still queued was asked for, in microseconds of the
     /// monotonic clock, and the time from asking to flipping summed and
     /// counted since the last log.
@@ -525,7 +541,7 @@ impl Kms {
         if surface.is_null() {
             return Err("no GBM surface".into());
         }
-        Ok(Kms { drm, gbm, fd, device, surface, crtc, connector, mode, second, shown: None, pending: None, set: false, held: [0; 4], held_since: std::time::Instant::now(), last_flip: 0, asked: 0, slack: (0, 0) })
+        Ok(Kms { drm, gbm, fd, device, surface, crtc, connector, mode, second, shown: None, pending: None, set: false, held: [0; 4], held_since: std::time::Instant::now(), last_flip: 0, last_time: 0, missed: 0, waited: false, asked: 0, slack: (0, 0) })
     }
 
     /// the size of the picture, both panels' when there are two.
@@ -553,20 +569,55 @@ impl Kms {
             }
             if FLIPS_SEEN.load(std::sync::atomic::Ordering::Relaxed) & 1 != 0 {
                 let at = FLIPPED_AT.load(std::sync::atomic::Ordering::Relaxed);
-                let slack = FLIPPED_TIME.load(std::sync::atomic::Ordering::Relaxed).wrapping_sub(self.asked);
+                let time = FLIPPED_TIME.load(std::sync::atomic::Ordering::Relaxed);
+                let mut slack = time.wrapping_sub(self.asked);
+                let period = PANEL_PERIOD.load(std::sync::atomic::Ordering::Relaxed) / 1000;
                 if slack < 100_000 {
-                    PANEL_SLACK.store(slack * 1000, std::sync::atomic::Ordering::Relaxed);
+                    let mut margin = PANEL_MARGIN.load(std::sync::atomic::Ordering::Relaxed);
+                    // handed over more than a refresh before it went up, it
+                    // missed the refresh after it was handed over: the next
+                    // ones are wanted a millisecond earlier, up to 2 ms
+                    // after the refresh before
+                    if period > 0 && slack > period + 500 {
+                        slack %= period;
+                        margin = (margin + 1000).min((period / 2).saturating_sub(2000));
+                        PANEL_MARGIN.store(margin, std::sync::atomic::Ordering::Relaxed);
+                        self.missed += 1;
+                    }
+                    // one that waited for the picture before it to go up
+                    // was handed over as early as the panel takes them:
+                    // never too late, whatever the margin says
+                    let mut early = slack.saturating_sub(margin).max(1);
+                    if self.waited {
+                        early = early.max(period / 2);
+                    }
+                    PANEL_SLACK.store(early * 1000, std::sync::atomic::Ordering::Relaxed);
                     self.slack = (self.slack.0 + slack, self.slack.1 + 1);
                 }
                 let refreshes = at.wrapping_sub(self.last_flip) as usize;
                 if self.last_flip != 0 && refreshes > 0 {
                     self.held[refreshes.min(4) - 1] += 1;
+                    // the refresh as the flips' own times give it: the mode
+                    // says what was asked for, not the clock the panel got,
+                    // 59.94 Hz for the RG DS Plus's 60.2
+                    let measured = time.wrapping_sub(self.last_time) / refreshes as u64;
+                    if refreshes <= 4 && self.last_time != 0 && (14_000..=20_000).contains(&measured) && period > 0 {
+                        let smoothed = (PANEL_PERIOD.load(std::sync::atomic::Ordering::Relaxed) * 31 + measured * 1000) / 32;
+                        PANEL_PERIOD.store(smoothed, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 self.last_flip = at;
+                self.last_time = time;
                 if self.held_since.elapsed() >= std::time::Duration::from_secs(5) {
                     let [one, two, three, more] = std::mem::take(&mut self.held);
                     let (sum, count) = std::mem::take(&mut self.slack);
-                    log::info!("pictures up for 1/2/3/4+ panel refreshes: {one}/{two}/{three}/{more}, handed over {:.1} ms before the refresh", sum as f64 / count.max(1) as f64 / 1000.0);
+                    log::info!(
+                        "pictures up for 1/2/3/4+ panel refreshes: {one}/{two}/{three}/{more}, handed over {:.1} ms before the refresh, {} missed theirs, wanted {:.1} ms before, a refresh every {:.3} ms",
+                        sum as f64 / count.max(1) as f64 / 1000.0,
+                        std::mem::take(&mut self.missed),
+                        (period / 2 + PANEL_MARGIN.load(std::sync::atomic::Ordering::Relaxed)) as f64 / 1000.0,
+                        PANEL_PERIOD.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6
+                    );
                     self.held_since = std::time::Instant::now();
                 }
             }
@@ -584,7 +635,10 @@ impl Kms {
     /// the game's frames between them, two at most, so none flashes by for
     /// one refresh and a game behind is never held up further.
     pub(super) fn flip(&mut self, frames: u32) -> Result<(), String> {
+        let came = monotonic_micros();
+        let queued = self.pending.is_some();
         self.settle()?;
+        self.waited = queued && monotonic_micros() - came > 300;
         let period = PANEL_PERIOD.load(std::sync::atomic::Ordering::Relaxed) / 1000;
         let mut paced = false;
         if frames > 1 && period > 0 && self.last_flip != 0 {
