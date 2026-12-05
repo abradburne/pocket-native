@@ -5025,7 +5025,14 @@ impl Gles {
         static CULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let culled = crate::fast() && !*CULL.get_or_init(|| crate::switch("ZAKURO_NO_CULL", "culling off")) && count >= 300 && color_mask != 0 && !stencil_test;
         let job = DrawJob {
-            occlusion: culled.then(|| (mesh as u64 ^ vertex.rotate_left(17) ^ (draw.target as u64) << 32, self.pictures)),
+            // the viewport is in the key: a game drawing one scene for both screens
+            // into one buffer, as Kirby Triple Deluxe's title does, has a mesh out of
+            // the bottom screen's view and in the top one's, which the bottom's query
+            // would leave out of the top screen's next picture
+            occlusion: culled.then(|| {
+                let view = (r[REG_VIEWPORT_WIDTH] as u64) << 24 | r[REG_VIEWPORT_HEIGHT] as u64 & 0xFF_FFFF;
+                (mesh as u64 ^ vertex.rotate_left(17) ^ (draw.target as u64) << 32 ^ view.wrapping_mul(0x9E37_79B9_7F4A_7C15), self.pictures)
+            }),
             framebuffer,
             program,
             depth_range,
